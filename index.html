@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Stock Analytics</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+  <style>
+    body { font-family: monospace; background: #0a0c0f; color: #e8eaf0; padding: 24px; }
+    input, select, button { background: #111; color: #e8eaf0; border: 1px solid #333; padding: 6px 12px; font-family: monospace; }
+    button { cursor: pointer; background: #00d4a8; color: #000; font-weight: bold; border: none; margin-right: 4px; }
+    button.remove-btn { background: #111; color: #f05a5a; border: 1px solid #f05a5a; }
+    button.remove-btn:hover { background: #f05a5a; color: #000; }
+    canvas { margin-top: 24px; }
+    .chart-label { color: #5a6275; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; margin-top: 24px; margin-bottom: -16px; display: block; }
+    table { width: 100%; border-collapse: collapse; margin-top: 24px; font-size: 12px; }
+    th, td { padding: 8px 12px; border-bottom: 1px solid #1e2329; text-align: left; }
+    th { color: #5a6275; }
+    .up { color: #00d4a8; } .down { color: #f05a5a; }
+
+    /* watchlist */
+    .watchlist { margin-top: 24px; border: 1px solid #1e2329; border-radius: 4px; }
+    .watchlist-header { padding: 10px 14px; border-bottom: 1px solid #1e2329; color: #5a6275; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; display: flex; align-items: center; justify-content: space-between; }
+    .watchlist-refresh { background: transparent; border: none; color: #5a6275; cursor: pointer; font-family: monospace; font-size: 11px; padding: 0; }
+    .watchlist-refresh:hover { color: #e8eaf0; }
+    .watchlist-items { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+    .watchlist-chip { padding: 5px 12px; border: 1px solid #2a3040; border-radius: 3px; font-size: 12px; cursor: pointer; transition: all 0.1s; letter-spacing: 0.06em; }
+    .watchlist-chip:hover { border-color: #00d4a8; color: #00d4a8; }
+    .watchlist-chip.active { border-color: #00d4a8; color: #00d4a8; background: rgba(0,212,168,0.08); }
+    .watchlist-empty { color: #5a6275; font-size: 12px; padding: 4px 0; }
+  </style>
+</head>
+<body>
+  <input id="symbol" value="AAPL" style="width:80px; text-transform:uppercase"/>
+  <select id="period">
+    <option value="14">14 days</option>
+    <option value="20">20 days</option>
+    <option value="30">30 days</option>
+    <option value="60">60 days</option>
+    <option value="90">90 days</option>
+    <option value="150">150 days</option>
+    <option value="200">200 days</option>
+  </select>
+  <button onclick="load()">LOAD</button>
+  <button onclick="addTicker()">+ ADD TICKER</button>
+  <button onclick="removeTicker()" class="remove-btn">- REMOVE</button>
+
+  <!-- watchlist -->
+  <div class="watchlist">
+    <div class="watchlist-header">
+      WATCHLIST
+      <button class="watchlist-refresh" onclick="loadWatchlist()">↻ REFRESH</button>
+    </div>
+    <div class="watchlist-items" id="watchlistItems">
+      <span class="watchlist-empty">Loading...</span>
+    </div>
+  </div>
+
+  <p id="status" style="color:#5a6275; margin-top:12px"></p>
+  <p id="dataPointInfo" style="color:#00d4a8; font-weight:bold; margin-top:8px; min-height:18px"></p>
+
+  <span class="chart-label">Price + Signals</span>
+  <canvas id="priceChart" height="80"></canvas>
+
+  <span class="chart-label">Volume</span>
+  <canvas id="volumeChart" height="40"></canvas>
+
+  <table>
+    <thead><tr>
+      <th>DATE</th><th>OPEN</th><th>HIGH</th><th>LOW</th><th>CLOSE</th><th>VOLUME</th>
+      <th>VWAP</th><th>SMA 20</th><th>BOLL UP</th><th>BOLL DOWN</th>
+      <th>MOMENTUM %</th><th>VOL %</th>
+    </tr></thead>
+    <tbody id="tbody"></tbody>
+  </table>
+
+<script>
+let priceChart, volumeChart;
+let activeSymbol = null;
+
+function groupByType(data) {
+  const groups = { close: {}, open: {}, high: {}, low: {}, volume: {} };
+  data.forEach(row => {
+    if (!groups[row.signal_type]) groups[row.signal_type] = {};
+    groups[row.signal_type][row.trade_date] = row.signal_value;
+    groups.close[row.trade_date]  = row.close;
+    groups.open[row.trade_date]   = row.open;
+    groups.high[row.trade_date]   = row.high;
+    groups.low[row.trade_date]    = row.low;
+    groups.volume[row.trade_date] = row.volume;
+  });
+  return groups;
+}
+
+const chartOptions = (extraScales) => ({
+  plugins: { legend: { labels: { color: '#e8eaf0', font: { family: 'monospace', size: 11 } } } },
+  elements: { point: { hitRadius: 15, hoverRadius: 5 } },
+  scales: {
+    x: { ticks: { color: '#5a6275', autoSkip: false, maxRotation: 45, minRotation: 45, font: { size: 10 } }, grid: { color: '#1e2329' } },
+    y: { ticks: { color: '#5a6275' }, grid: { color: '#1e2329' } },
+    ...extraScales
+  }
+});
+
+async function loadWatchlist() {
+  const container = document.getElementById('watchlistItems');
+  try {
+    const res = await fetch('http://localhost:8000/watchlist');
+    const tickers = await res.json();
+    if (!tickers || tickers.length === 0) {
+      container.innerHTML = '<span class="watchlist-empty">No tickers in watchlist yet. Add one above.</span>';
+      return;
+    }
+    container.innerHTML = tickers.map(t =>
+      `<div class="watchlist-chip ${t.symbol === activeSymbol ? 'active' : ''}"
+            onclick="selectTicker('${t.symbol}')">${t.symbol}</div>`
+    ).join('');
+  } catch (err) {
+    container.innerHTML = '<span class="watchlist-empty">Could not load watchlist.</span>';
+  }
+}
+
+function selectTicker(symbol) {
+  document.getElementById('symbol').value = symbol;
+  activeSymbol = symbol;
+  loadWatchlist(); // re-render to update active highlight
+  load();
+}
+
+async function addTicker() {
+  const symbol = document.getElementById('symbol').value.toUpperCase();
+  if (!symbol) return;
+  document.getElementById('status').textContent = `Ingesting & calculating analytics for ${symbol}...`;
+  try {
+    const res = await fetch(`http://localhost:8000/add/${symbol}`);
+    if (res.ok) {
+      document.getElementById('status').textContent = `Successfully added ${symbol}.`;
+      loadWatchlist();
+      load();
+    } else {
+      document.getElementById('status').textContent = `Failed to add ${symbol}. Status: ${res.status}`;
+    }
+  } catch (err) {
+    document.getElementById('status').textContent = `Connection error: ${err.message}`;
+  }
+}
+
+async function removeTicker() {
+  const symbol = document.getElementById('symbol').value.toUpperCase();
+  if (!symbol) return;
+  document.getElementById('status').textContent = `Removing ${symbol}...`;
+  try {
+    const res = await fetch(`http://localhost:8000/remove/${symbol}`);
+    if (res.ok) {
+      document.getElementById('status').textContent = `Removed ${symbol}.`;
+      activeSymbol = null;
+      if (priceChart) priceChart.destroy();
+      if (volumeChart) volumeChart.destroy();
+      document.getElementById('tbody').innerHTML = '';
+      loadWatchlist();
+    } else {
+      document.getElementById('status').textContent = `Failed to remove ${symbol}. Status: ${res.status}`;
+    }
+  } catch (err) {
+    document.getElementById('status').textContent = `Connection error: ${err.message}`;
+  }
+}
+
+async function load() {
+  const symbol = document.getElementById('symbol').value.toUpperCase();
+  const period = document.getElementById('period').value;
+  activeSymbol = symbol;
+  document.getElementById('status').textContent = 'Loading...';
+
+  try {
+    const res = await fetch(`http://localhost:8000/${symbol}/${period}`);
+    const data = await res.json();
+
+    if (!data || data.length === 0) {
+      document.getElementById('status').textContent = 'No data found.';
+      return;
+    }
+
+    const dates = [...new Set(data.map(r => r.trade_date))].sort();
+    const g = groupByType(data);
+
+    document.getElementById('status').textContent = `${symbol} — ${dates.length} trading days`;
+
+    if (priceChart)  priceChart.destroy();
+    if (volumeChart) volumeChart.destroy();
+
+    priceChart = new Chart(document.getElementById('priceChart'), {
+      type: 'line',
+      data: {
+        labels: dates,
+        datasets: [
+          { label: 'High',      data: dates.map(d => g.high?.[d] ?? null),          borderColor: '#00d4a8', borderWidth: 1, pointRadius: 0, tension: 0.3, borderDash: [2,2] },
+          { label: 'Close',     data: dates.map(d => g.close?.[d] ?? null),         borderColor: '#ffffff', borderWidth: 2, pointRadius: 0, tension: 0.3 },
+          { label: 'Open',      data: dates.map(d => g.open?.[d] ?? null),          borderColor: '#aaaaaa', borderWidth: 1, pointRadius: 0, tension: 0.3, borderDash: [2,2] },
+          { label: 'Low',       data: dates.map(d => g.low?.[d] ?? null),           borderColor: '#f05a5a', borderWidth: 1, pointRadius: 0, tension: 0.3, borderDash: [2,2] },
+          { label: 'VWAP',      data: dates.map(d => g.vwap?.[d] ?? null),          borderColor: '#00d4a8', borderWidth: 1.5, pointRadius: 0, tension: 0.3 },
+          { label: 'SMA 20',    data: dates.map(d => g.sma_20?.[d] ?? null),        borderColor: '#f0c040', borderWidth: 1.5, pointRadius: 0, tension: 0.3 },
+          { label: 'Boll Up',   data: dates.map(d => g.bollinger_up?.[d] ?? null),  borderColor: '#4a90d9', borderWidth: 1, pointRadius: 0, tension: 0.3, borderDash: [4,3] },
+          { label: 'Boll Down', data: dates.map(d => g.bollinger_down?.[d] ?? null),borderColor: '#9b6dff', borderWidth: 1, pointRadius: 0, tension: 0.3, borderDash: [4,3] },
+        ]
+      },
+      options: {
+        ...chartOptions({}),
+        onClick: (event, elements, chart) => {
+          if (elements.length === 0) return;
+          const element = elements[0];
+          const dataset = chart.data.datasets[element.datasetIndex];
+          const value = dataset.data[element.index];
+          const date = chart.data.labels[element.index];
+          document.getElementById('dataPointInfo').textContent = `${dataset.label}: ${value} (${date})`;
+        }
+      }
+    });
+
+    volumeChart = new Chart(document.getElementById('volumeChart'), {
+      type: 'bar',
+      data: {
+        labels: dates,
+        datasets: [{
+          label: 'Volume',
+          data: dates.map(d => g.volume?.[d] ?? null),
+          backgroundColor: 'rgba(0,212,168,0.3)',
+          borderColor: '#00d4a8',
+          borderWidth: 1,
+          borderRadius: 2,
+        }]
+      },
+      options: {
+        ...chartOptions({}),
+        plugins: {
+          legend: { labels: { color: '#e8eaf0', font: { family: 'monospace', size: 11 } } },
+          tooltip: { callbacks: { label: ctx => 'Volume: ' + ctx.parsed.y.toLocaleString() } }
+        },
+        scales: {
+          x: { ticks: { color: '#5a6275', maxTicksLimit: 8 }, grid: { color: '#1e2329' } },
+          y: { ticks: { color: '#5a6275', callback: v => (v/1e6).toFixed(0) + 'M' }, grid: { color: '#1e2329' } }
+        },
+        onClick: (event, elements, chart) => {
+          if (elements.length === 0) return;
+          const element = elements[0];
+          const dataset = chart.data.datasets[element.datasetIndex];
+          const value = dataset.data[element.index];
+          const date = chart.data.labels[element.index];
+          document.getElementById('dataPointInfo').textContent = `${dataset.label}: ${value.toLocaleString()} (${date})`;
+        }
+      }
+    });
+
+    document.getElementById('tbody').innerHTML = [...dates].reverse().map(d => {
+      const m = g['20d_momentum']?.[d];
+      const v = g.rolling_vol?.[d];
+      const vol = g.volume?.[d];
+      return `<tr>
+        <td>${d}</td>
+        <td>${g.open?.[d]?.toFixed(2) ?? '—'}</td>
+        <td style="color:#00d4a8">${g.high?.[d]?.toFixed(2) ?? '—'}</td>
+        <td style="color:#f05a5a">${g.low?.[d]?.toFixed(2) ?? '—'}</td>
+        <td style="color:#ffffff">${g.close?.[d]?.toFixed(2) ?? '—'}</td>
+        <td style="color:#5a6275">${vol != null ? vol.toLocaleString() : '—'}</td>
+        <td>${g.vwap?.[d]?.toFixed(2) ?? '—'}</td>
+        <td>${g.sma_20?.[d]?.toFixed(2) ?? '—'}</td>
+        <td style="color:#4a90d9">${g.bollinger_up?.[d]?.toFixed(2) ?? '—'}</td>
+        <td style="color:#9b6dff">${g.bollinger_down?.[d]?.toFixed(2) ?? '—'}</td>
+        <td class="${m > 0 ? 'up' : 'down'}">${m != null ? (m > 0 ? '+' : '') + m.toFixed(2) + '%' : '—'}</td>
+        <td class="${v > 0.3 ? 'down' : 'up'}">${v != null ? (v*100).toFixed(1) + '%' : '—'}</td>
+      </tr>`;
+    }).join('');
+
+    // update watchlist highlight
+    loadWatchlist();
+
+  } catch (err) {
+    document.getElementById('status').textContent = `Error: ${err.message}`;
+  }
+}
+
+// load watchlist on page open
+loadWatchlist();
+</script>
+</body>
+</html>

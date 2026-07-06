@@ -1,0 +1,1 @@
+SELECT * FROM signals WHERE ticker_id = 9 ORDER BY trade_date DESC
